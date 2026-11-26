@@ -1,4 +1,4 @@
-# Thesis pipeline — stages 1 to 4
+# Thesis pipeline WIP
 
 
 ## Project structure
