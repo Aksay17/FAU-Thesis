@@ -1,4 +1,3 @@
-
 # config.py COPIED AND MODIFIED FROM MISS PROJECT
 # All settings in one place.
 
@@ -81,6 +80,9 @@ SELECTED_MECHANISMS = ["MAR"]        # MODULARITY with "MCAR", "MNAR" later
 
 MAR_TYPE = 1
 COMPARE_MAR_TYPES = False
+N_DRIVER_COLUMNS = 3
+MCAR_TYPE = 1
+MNAR_TYPE = 1
 
 # Imputation methods used in imputation/methods.py
 # can freely pick and drop whatever methods I want to run, 
@@ -111,7 +113,62 @@ USE_OUTCOME_IN_IMPUTATION = True
 # form the imputation model can actually use.
 NELSON_AALEN = True
 
+# Analysis used in analysis/pooling.py
+# Each filled copy gets a Cox model, and the copies are combined with
+# Rubin's rules into one estimate and one interval. Coverage is whether
+# that interval contained the right answer.
+
+# A penalty shrinks every coefficient toward zero. Unlike sampling noise
+# it does not average out over replicates: 0.01 costs about 1.5% of the
+# coefficient on every one. Left at zero, so a copy the model cannot fit
+# is recorded as a failure instead of being quietly rescued - that is a
+# fact about the imputation method and belongs in the results.
+COX_PENALIZER = 0.0
+
+# Put the covariates on a common scale before fitting. Required on the
+# synthetic data rather than optional: the true coefficients were applied
+# to standardised columns when the survival times were made, so a fit on
+# raw columns recovers a different scale and every bias number is wrong.
+STANDARDISE = True
+
+# The t distribution is the right reference for a finite number of copies
+# and matters most on the smaller cohorts. El Badisy et al. use normal
+# quantiles, which is the same thing with unlimited degrees of freedom.
+INTERVAL_DISTRIBUTION = "t"
+NOMINAL_LEVEL         = 0.95
+
+# The covariate coverage is measured on, one per dataset. It has to be
+# fixed before the run, not picked afterwards, or the choice is made by
+# looking at which method did well.
+#
+# Empty means the pipeline picks the strongest effect itself. That is fine
+# for a smoke test and wrong for the study: the strongest column is the
+# easiest case, so coverage measured there flatters every method. Fill
+# these in before the replicate loop.
+TARGET_COVARIATE = {
+    # "heart_failure": "ejection_fraction",
+    # "std":           "",
+    # "synthetic":     "",
+}
+
 SEED = 42 #generic
+
+# How many rows to use for the distance-correlation checks. It compares
+# every row with every other, so the cost grows with the square of the
+# sample; a few hundred rows is plenty to tell a real relationship from
+# none.
+DCOR_SAMPLE = 400
 
 # Output
 DATA_DIR = "data/data_file"
+
+# Experiment used in experiment.py
+# One replicate is one set of holes punched in the same complete data, so
+# coverage is the share of replicates whose interval held. A single
+# replicate says nothing: the pooled estimate for one method swung from
+# -1.16 to -0.09 across 20 replicates on heart_failure.
+N_REPLICATES = 20
+
+# Finished rows are appended here after every replicate, so a run that is
+# interrupted resumes instead of starting over.
+RESULTS_FILE = "results/results.csv"

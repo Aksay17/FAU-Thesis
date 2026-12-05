@@ -166,11 +166,33 @@ def _draw(X_obs, y_obs, X_mis, method, rng):
 # Chained equations: fill each column from all the others, repeatedly.
 def _chained_impute(df, method, seed=SEED):
     rng  = np.random.default_rng(seed)
-    Z    = df.values.astype(float).copy()
+    raw  = df.values.astype(float)
     gaps = df.isna().values
-    cols = [j for j in range(Z.shape[1]) if gaps[:, j].any()]
+    cols = [j for j in range(raw.shape[1]) if gaps[:, j].any()]
 
-    # start every gap at the column mean
+    # Put every column on the same scale before fitting, and put it back
+    # at the end.
+    #
+    # The algebra below does not need this: scaling a column scales its
+    # coefficient by the inverse and leaves every prediction unchanged.
+    # The arithmetic does. Clinical tables mix units that differ by orders
+    # of magnitude - platelets run to six figures while serum creatinine
+    # sits near 1 - which on heart_failure leaves X'X with a condition
+    # number around 6e13. The inverse that comes back is not an inverse:
+    # XtX_inv @ XtX misses the identity by about 34. Standardising first
+    # brings the condition number to about 4 and that error to 1e-5.
+    #
+    # It matters most for norm, the only method that uses XtX_inv as a
+    # covariance to draw coefficients from rather than just to solve for
+    # beta. A matrix that fails to invert is a meaningless covariance.
+    centre = np.nanmean(raw, axis=0)
+    spread = np.nanstd(raw, axis=0)
+    spread[~np.isfinite(spread) | (spread == 0)] = 1.0   # constant or empty
+    centre[~np.isfinite(centre)] = 0.0
+
+    Z = (raw - centre) / spread
+
+    # start every gap at the column mean, which is now zero
     for j in cols:
         Z[gaps[:, j], j] = np.nanmean(Z[:, j])
 
@@ -182,7 +204,8 @@ def _chained_impute(df, method, seed=SEED):
             Z[~observed, j] = _draw(design[observed], Z[observed, j],
                                     design[~observed], method, rng)
 
-    return pd.DataFrame(Z, columns=df.columns, index=df.index)
+    # back to the original units
+    return pd.DataFrame(Z * spread + centre, columns=df.columns, index=df.index)
 
 
 def norm_predict_impute(df, seed=SEED): return _chained_impute(df, "norm.predict", seed)
@@ -288,7 +311,7 @@ def run_all_imputations(df_missing, methods, m, seed=SEED, outcome=None):
         except Exception as err:
             results[method] = {
                 "copies":    None,
-                "problems":  [f"failed: {type(err).__name__}"],
+                "problems":  [f"failed: {type(err).__name__}: {err}"],
                 "identical": None,
             }
         print(f"  {method} done")
