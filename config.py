@@ -67,8 +67,6 @@ CENSOR_RATE     = 0.3    # fraction with no event by the end of follow-up
 USE_SYNTHETIC = True     # include the synthetic dataset in a run
 
 # Preprocessing used in preprocessing/coercion.py
-# scoped to numeric tables, so genuine categorical columns are dropped. A numeric column stored as text or category is converted
-# back rather than discarded.
 NUMERIC_PARSE_THRESHOLD = 0.8   # fraction that must parse as numbers to count as numeric
 MAX_CATEGORY_LEVELS     = 2     # levels still kept: already-binary flags are numeric enough
 MIN_COMPLETE_FRACTION   = 0.5   # a dataset is admitted only if most rows are complete
@@ -108,27 +106,15 @@ PMM_DONORS    = 5    # candidate donors pmm picks from
 # used in imputation/methods.py
 USE_OUTCOME_IN_IMPUTATION = True
 
-# Supply the cumulative hazard rather than the raw survival time. The Cox
-# model is linear in the log hazard, not in time, so the hazard is the
+# Supply the cumulative hazard rather than the raw survival time. 
+# The Cox model is linear in the log hazard, not in time, so the hazard is the
 # form the imputation model can actually use.
 NELSON_AALEN = True
 
 # Analysis used in analysis/pooling.py
-# Each filled copy gets a Cox model, and the copies are combined with
-# Rubin's rules into one estimate and one interval. Coverage is whether
-# that interval contained the right answer.
-
-# A penalty shrinks every coefficient toward zero. Unlike sampling noise
-# it does not average out over replicates: 0.01 costs about 1.5% of the
-# coefficient on every one. Left at zero, so a copy the model cannot fit
-# is recorded as a failure instead of being quietly rescued - that is a
-# fact about the imputation method and belongs in the results.
 COX_PENALIZER = 0.0
 
-# Put the covariates on a common scale before fitting. Required on the
-# synthetic data rather than optional: the true coefficients were applied
-# to standardised columns when the survival times were made, so a fit on
-# raw columns recovers a different scale and every bias number is wrong.
+# Put the covariates on a common scale before fitting.
 STANDARDISE = True
 
 # The t distribution is the right reference for a finite number of copies
@@ -140,11 +126,8 @@ NOMINAL_LEVEL         = 0.95
 # The covariate coverage is measured on, one per dataset. It has to be
 # fixed before the run, not picked afterwards, or the choice is made by
 # looking at which method did well.
-#
-# Empty means the pipeline picks the strongest effect itself. That is fine
-# for a smoke test and wrong for the study: the strongest column is the
-# easiest case, so coverage measured there flatters every method. Fill
-# these in before the replicate loop.
+# 
+#  unused, need to check if it is needed later
 TARGET_COVARIATE = {
     # "heart_failure": "ejection_fraction",
     # "std":           "",

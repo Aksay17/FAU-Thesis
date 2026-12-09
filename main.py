@@ -86,8 +86,7 @@ def main():
                 print(f"    WARNING columns emptied: {info['empty_columns']}")
 
             # The outcome also goes in as a predictor for the imputer,
-            # never as something to impute. Leaving it out biases every
-            # method toward zero.
+            # never as something to impute. Leaving it out biases every method toward zero.
             results = run_all_imputations(
                 df_missing, SELECTED_METHODS, N_IMPUTATIONS, SEED,
                 outcome if USE_OUTCOME_IN_IMPUTATION else None)
@@ -130,7 +129,7 @@ def main():
     # One replicate gives one interval per method, so "covered" here is a
     # yes or no, not a rate. Coverage is the share of replicates covered,
     # and that needs the replicate loop.
-    print("\nDone.")
+    print("\nDone!!")
 
 
 if __name__ == "__main__":

@@ -1,25 +1,7 @@
-"""
-Checks that the generated data really has the structure the generator
-claims. Run this before trusting anything downstream: every bias and
-coverage number rests on the true coefficients being the ones actually
-built into the survival times, and on the recorded dependencies being
-real relationships rather than labels.
-
-Each check prints what it measured and whether it passed. Run the file
-directly to check the saved synthetic data:
-
-    python generation_test.py
-
-or call run_all(X, outcome, truth) on freshly generated data.
-"""
-
+#Checks that the generated data really has the structure the generator claims. 
 import os
 import sys
 
-# config.py sits at the project root rather than beside this file, so the
-# root goes on the path before importing from it. That lets the file be
-# run from anywhere - from the project root, or from inside data/ - which
-# is the usual reason this import fails.
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
@@ -31,25 +13,21 @@ from scipy import stats
 from config import SYNTHETIC, CENSOR_RATE, DATA_DIR, DCOR_SAMPLE
 
 
-# ------------------------------------------------------------
-# Helpers
-# ------------------------------------------------------------
-
-# Distance correlation. Zero only when two columns are truly independent,
-# so unlike Pearson it detects curved relationships as well as straight
-# ones. That difference is the whole point of the non-linear block.
+# Distance correlation. Like PCA or Classical MDS
+# general purpose, built to test both linear and non linear relationships
+# it's what confirms non-linear columns really are tied to their parent column. 
 def distance_correlation(x, y):
-    a = np.abs(x[:, None] - x[None, :])
-    b = np.abs(y[:, None] - y[None, :])
-    A = a - a.mean(axis=0) - a.mean(axis=1)[:, None] + a.mean()
-    B = b - b.mean(axis=0) - b.mean(axis=1)[:, None] + b.mean()
-    denominator = np.sqrt((A * A).mean() * (B * B).mean())
+    a = np.abs(x[:, None] - x[None, :]) # How far every patient is from every other patient, on column x.
+    b = np.abs(y[:, None] - y[None, :]) # How far every patient is from every other patient, on column y.
+    A = a - a.mean(axis=0) - a.mean(axis=1)[:, None] + a.mean() #centering x
+    B = b - b.mean(axis=0) - b.mean(axis=1)[:, None] + b.mean() #centering y
+    denominator = np.sqrt((A * A).mean() * (B * B).mean()) #Each column's own spread, used to put the final answer on a 0-to-1 scale.
+    #Checks whether the two distance patterns match, scales it, and returns the score
     return float(np.sqrt(max((A * B).mean(), 0) / denominator)) if denominator > 0 else 0.0
 
 
-# One row per column: its block, its parent and shape where it has them,
-# and its true coefficient. Accepts either the truth dict that generate()
-# returns or the saved truth table.
+#flattens everything known about the gen cols into one table (block, parent, shape, true β), 
+# accepting either the dict generate() returns in memory or the CSV saved to disk.
 def truth_table(truth):
     if isinstance(truth, pd.DataFrame):
         return truth.set_index("column")
@@ -67,21 +45,16 @@ def truth_table(truth):
             })
     return pd.DataFrame(rows).set_index("column")
 
-
+#prints one [PASS]/[FAIL] line and hands the result back, 
+# so each check can print itself and still be counted.
 def _report(name, passed, detail):
     print(f"  [{'PASS' if passed else 'FAIL'}] {name:34s} {detail}")
     return passed
 
 
-# ------------------------------------------------------------
 # Linear block
-# ------------------------------------------------------------
-# Built from a few hidden factors, two per column. The claim is a
-# realistic correlation structure: some pairs share a factor and are
-# related, others share none and are not. A single number cannot show
-# that, so the spread of correlations is what gets checked - one blob
-# where everything correlates, or a block where nothing does, would both
-# be wrong.
+#Checks that the 40 linear columns actually 
+#came out with the correlation structure the generator was supposed to build.
 def check_linear(X, table):
     columns = list(table[table.block == "linear"].index)
     if len(columns) < 2:
@@ -90,58 +63,57 @@ def check_linear(X, table):
     correlations = X[columns].corr().abs().values
     pairs = correlations[np.triu_indices(len(columns), k=1)]
 
-    print("\nLinear block")
+    print("\nLinear block testing...")
     ok = True
+    #mean between 0.05 and 0.50	related, not duplicates	columns all independent, or all clones
     ok &= _report("average correlation", 0.05 < pairs.mean() < 0.50,
                   f"mean |r| {pairs.mean():.3f}, max {pairs.max():.3f}")
+    #>5% of pairs above 0.3	some genuinely related	no real structure
     ok &= _report("some pairs are related", (pairs > 0.3).mean() > 0.05,
                   f"{(pairs > 0.3).mean():.0%} of pairs above 0.3")
+    #>5% of pairs below 0.05 some genuinely unrelated everything correlated with everythin
     ok &= _report("some pairs are not", (pairs < 0.05).mean() > 0.05,
                   f"{(pairs < 0.05).mean():.0%} of pairs below 0.05")
-    return ok
+    return ok #needs to be tru
 
 
-# ------------------------------------------------------------
 # Non-linear block
-# ------------------------------------------------------------
-# Each column was built as a recorded function of a recorded parent.
-# Three things have to hold, and the third is the one the thesis rests on:
-#
-#   the relationship exists      distance correlation with the parent is high
-#   the parent is the right one  higher with the parent than with anything else
-#   Pearson is partly blind      for the non-monotone shapes, square and sin,
-#                                distance correlation is well above |Pearson|
-#
-# If the third fails, the dependency map cannot be used to show that
-# correlation-based benchmarks miss curved relationships.
-def check_nonlinear(X, table, seed=0, n_decoys=5):
+def check_nonlinear(X, table, seed=0, n_decoys=5): 
+#Keeps only the truth-table entries for the non-linear block. 
+#If the block is empty there's nothing to check, so pass.
     rows = table[table.block == "nonlinear"]
     if rows.empty:
         return True
-
+    
+    #seeded generator, so the test gives the same answer every run. 
+        #Picks 400 row positions, 
+        #no repeats, min guards against a dataset smaller than 400.
     rng    = np.random.default_rng(seed)
     sample = rng.choice(len(X), min(DCOR_SAMPLE, len(X)), replace=False)
 
+
+      #Loops over each non-linear column. column is its name, row is its truth record. 
+        #Pulls the child's and its parent's values on the same 400 rows.
     measured = []
     for column, row in rows.iterrows():
         child  = X[column].values[sample]
         parent = X[row["parent"]].values[sample]
 
-        # Columns that should be unrelated to this one, to confirm the
-        # recorded parent is where the relationship actually runs.
-        # Siblings built from the same parent are left out: they are
-        # genuinely related, so they are not decoys.
+        #siblings = every non-linear column built from this same parent (the child included). 
+        #others = everything that is neither a sibling nor the parent
+        #the only columns that count as genuinely unrelated.
         siblings = list(rows[rows["parent"] == row["parent"]].index)
         others   = [c for c in X.columns
                     if c not in siblings and c != row["parent"]]
 
-        # Several decoys rather than one. A single draw is noisy, and the
-        # claim being tested is that the parent beats a typical unrelated
-        # column, not that it beats every column in the table.
+        #Picks 5 unrelated columns and averages their distance correlation with the child. 
+        #baseline: how related does a column look when it isn't?
         decoys = rng.choice(others, min(n_decoys, len(others)), replace=False)
         decoy_strength = np.mean([distance_correlation(X[d].values[sample], child)
                                   for d in decoys])
 
+      #Four numbers per column: which shape it is, what Pearson sees, 
+      #what distance correlation sees, and the decoy baseline.
         measured.append({
             "shape":       row["shape"],
             "pearson":     abs(np.corrcoef(parent, child)[0, 1]),
@@ -151,34 +123,36 @@ def check_nonlinear(X, table, seed=0, n_decoys=5):
 
     measured = pd.DataFrame(measured)
 
-    print("\nNon-linear block")
+    print("\nNon-linear block...")
     ok = True
+    #.all() — every column must clear 0.3, not just the average. The detail prints the worst one, 
+    #so a failure tells you how far off it was.
     ok &= _report("related to its parent", (measured["dcor_parent"] > 0.3).all(),
                   f"lowest distance correlation {measured['dcor_parent'].min():.3f}")
+    
+    #Row-by-row comparison: each column must be closer to its own parent than to its own decoys. 
+    #Prints the smallest margin, that's the one nearest to failing.
     ok &= _report("parent beats an unrelated column",
                   (measured["dcor_parent"] > measured["dcor_decoy"]).all(),
                   f"smallest margin "
                   f"{(measured['dcor_parent'] - measured['dcor_decoy']).min():.3f}")
 
-    # square and sin bend back on themselves, so a straight-line measure
-    # misses part of the relationship. exp and step rise throughout, so
-    # Pearson picks them up and no gap is expected there.
-    #
-    # Every curved column has to show the gap in the right direction, and
-    # the average gap has to be substantial. The size is not checked
-    # column by column because it genuinely varies: a sine over a narrow
-    # range of its parent stays on one arc and so looks nearly linear,
-    # which is a property of the shape rather than a fault.
+    
     measured["gap"] = measured["dcor_parent"] - measured["pearson"]
     curved = measured[measured["shape"].isin(["square", "sin"])]
 
+    #every curved column must point the right way, and the average gap must clear 0.15. 
+    #Per-column thresholds were too strict 
+    #a sine over a narrow slice of its cycle genuinely does look linear.
     if not curved.empty:
-        ok &= _report("Pearson misses the curved shapes",
+        ok &= _report("Pearson misses the curved shapes!!!!!",
                       (curved["gap"] > 0).all() and curved["gap"].mean() > 0.15,
                       f"mean gap {curved['gap'].mean():.3f}, "
                       f"smallest {curved['gap'].min():.3f}, "
                       f"{(curved['gap'] > 0).mean():.0%} in the right direction")
 
+        
+    #summaryyyy
     print("\n    by shape:")
     summary = measured.groupby("shape")[["pearson", "dcor_parent", "gap"]].mean()
     for shape, row in summary.round(3).iterrows():
@@ -188,14 +162,9 @@ def check_nonlinear(X, table, seed=0, n_decoys=5):
     return ok
 
 
-# ------------------------------------------------------------
 # Copula block
-# ------------------------------------------------------------
-# Correlated normals pushed into skewed or bimodal shapes. This is the
-# block where the normality assumption behind the four norm imputation
-# methods is meant to break, so the columns have to be genuinely
-# non-normal and to match the shape recorded for them.
 def check_copula(X, table):
+    #Just the copula columns. Nothing to check if the block is empty.
     rows = table[table.block == "copula"]
     if rows.empty:
         return True
@@ -203,18 +172,31 @@ def check_copula(X, table):
     print("\nCopula block")
     ok = True
 
+    #D'Agostino–Pearson test on each column 
+    #it combines skew and kurtosis into one verdict. 
+    #A low p-value means "this is not normal".
     normality = {c: stats.normaltest(X[c]).pvalue for c in rows.index}
+
+    #takes max p-value, the most normal-looking column of the lot
+    # and demands even that one is below 0.01. 
+    #So every column has to fail normality, not just most.
+    # This is the check that the transform happened at all. 
+    # If a column came out normal, it's still the raw correlated normal it started as.
     ok &= _report("none of them is normal", max(normality.values()) < 0.01,
                   f"largest normality p-value {max(normality.values()):.1e}")
 
     for shape, group in rows.groupby("shape"):
         columns = list(group.index)
 
+        #Lognormal and gamma both have a long tail to the right. 
+        #Positive skew means right tail. Uses min so every column must clear 0.3, 
+        #an average would let one failure hide.
         if shape in ("lognormal", "gamma"):
             skews = [stats.skew(X[c]) for c in columns]
             ok &= _report(f"{shape} is right-skewed", min(skews) > 0.3,
                           f"smallest skew {min(skews):+.2f}")
-
+        #A beta distribution lives strictly between 0 and 1. The 1e-6 slack is for floating point
+        #the inverse CDF can return 0.99999999 or a whisker below zero, and neither is a real escape.
         elif shape == "beta":
             inside = all(X[c].min() >= -1e-6 and X[c].max() <= 1 + 1e-6
                          for c in columns)
@@ -223,8 +205,8 @@ def check_copula(X, table):
                           f"{max(X[c].max() for c in columns):.2f}]")
 
         elif shape == "bimodal":
-            # two humps rather than one: the middle of the range should be
-            # emptier than the parts either side of it
+            #Two humps means the middle is emptier than either side. 
+            #Bins 8–11 are the middle fifth; bins 2–6 and 13–17 are the shoulders.
             dips = []
             for c in columns:
                 values = X[c].values
@@ -232,20 +214,18 @@ def check_copula(X, table):
                 middle = counts[8:12].mean()
                 sides  = np.concatenate([counts[2:7], counts[13:18]]).mean()
                 dips.append(middle < sides)
+            #every bimodal column must dip. The detail line reports how many did
+            #so a failure tells you whether it's one column or all of them.    
             ok &= _report("bimodal has two humps", all(dips),
                           f"{sum(dips)} of {len(dips)} columns dip in the middle")
 
     return ok
 
 
-# ------------------------------------------------------------
 # Noise block
-# ------------------------------------------------------------
-# Independent of everything, with no effect on survival. This is the
-# control: a method that produces associations here is inventing
-# structure, and a benchmark that rewards it is broken. If the block is
-# not actually independent, neither statement can be made.
 def check_noise(X, outcome, table, tolerance=0.15):
+    #The noise columns. tolerance is how much correlation 
+    #counts as acceptable chance rather than real structure.
     columns = list(table[table.block == "noise"].index)
     if not columns:
         return True
@@ -254,7 +234,8 @@ def check_noise(X, outcome, table, tolerance=0.15):
     for column in columns:
         others = [c for c in X.columns if c != column]
         worst_column = max(worst_column, X[others].corrwith(X[column]).abs().max())
-
+    #Same thing against survival time: 
+    #the strongest tie any noise column has to how long patients lasted.
     worst_outcome = max(abs(np.corrcoef(X[c], outcome["duration"])[0, 1])
                         for c in columns)
 
@@ -270,51 +251,45 @@ def check_noise(X, outcome, table, tolerance=0.15):
     return ok
 
 
-# ------------------------------------------------------------
 # The survival outcome
-# ------------------------------------------------------------
-# The check that matters most. The survival times were generated from the
-# true coefficients, so fitting a Cox model to the complete data has to
-# recover them. If it does not, the generator and the analysis disagree
-# and every bias and coverage number downstream is measuring the wrong
-# thing.
-#
-# The coefficients were applied to standardised columns, so the fit is on
-# standardised columns too. Getting that wrong is the likeliest reason
-# for this check to fail.
+#The one test that checks the survival times were really built from the βs
+#rather than the columns being fine but the outcome unrelated to them.
 def check_outcome(X, outcome, table, penalizer=0.01):
     print("\nSurvival outcome")
 
     try:
         from lifelines import CoxPHFitter
     except ImportError:
-        # Reported as a failure rather than skipped quietly. This is the
-        # check the rest of the study rests on, so a run that could not
-        # make it must not come back saying everything passed.
-        return _report("Cox recovers the coefficients", False,
-                       "lifelines is not installed - run: pip install lifelines")
+        return _report("Cox recovers the coefficients", False, "dummy check requires lifelines")
 
+    #the generator applied β to standardised columns
+    #so a fit on raw columns would recover different numbers and every comparison below would fail. 
+    #.replace(0, 1) protects against a constant column.
     Z = (X - X.mean()) / X.std().replace(0, 1)
+
+    #Fit the model to the complete data and pull out the coefficients it found, next to the ones that were put in.
     Z["_duration"] = outcome["duration"].values
     Z["_event"]    = outcome["event"].values
 
     fitted = CoxPHFitter(penalizer=penalizer).fit(Z, "_duration", "_event").params_
     true   = table["beta"]
 
+    #Splits the 100 columns into the 12 given a real effect and the 88 given exactly none.
     real = true[true != 0].index
     zero = true[true == 0].index
 
+    #Correlation across all 100 between what went in and what came out. fitted[true.index] reorders the fitted values to match
     agreement   = np.corrcoef(true.values, fitted[true.index].values)[0, 1]
     error       = np.abs(fitted[real] - true[real]).mean()
+    #How big the fitted coefficients are on columns that should read zero.
     noise_level = np.abs(fitted[zero]).mean() if len(zero) else 0.0
+    #Every real effect points the right way. A protective coefficient that comes back harmful means the hazard inversion is wrong.
     signs       = (np.sign(fitted[real]) == np.sign(true[real])).all()
+    #Fraction of patients who actually had the event.
     event_rate  = float(outcome["event"].mean())
 
     ok = True
-    # Agreement alone is not enough: if the survival times are only
-    # weakly tied to the covariates, every coefficient shrinks toward
-    # zero but keeps its direction, and the correlation stays high. The
-    # mean absolute error below is what actually catches that.
+   
     ok &= _report("Cox recovers the coefficients", agreement > 0.9,
                   f"correlation between true and fitted {agreement:.3f}")
     ok &= _report("real effects are close", error < 0.15,
@@ -329,10 +304,7 @@ def check_outcome(X, outcome, table, penalizer=0.01):
     return ok
 
 
-# ------------------------------------------------------------
 # Running them all
-# ------------------------------------------------------------
-
 def check_shape(X, table):
     print("\nShape")
     ok = True

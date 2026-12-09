@@ -1,3 +1,4 @@
+#COPIED FROM MISS PROJECT
 import numpy as np
 import pandas as pd
 from missmecha.generator import MissMechaGenerator
@@ -10,9 +11,8 @@ from config import (SEED, MISSING_RATE, N_DRIVER_COLUMNS,
 # depends on something still visible, so there has to be something
 # visible: a few driver columns, plus the survival outcome, which is
 # never deleted anyway.
-#
 # El Badisy et al. do the same - they keep x1 complete and delete only
-# from x2 and x3 - rather than leaving it to chance.
+# from x2 and x3, rather than leaving it to chance.
 def choose_drivers(df, n_drivers=N_DRIVER_COLUMNS, seed=SEED):
     rng = np.random.default_rng(seed)
     return list(rng.choice(list(df.columns),
@@ -20,11 +20,7 @@ def choose_drivers(df, n_drivers=N_DRIVER_COLUMNS, seed=SEED):
 
 
 # Delete values with missMecha.
-#
-# The covariates and the outcome are handed over as one frame, and the
-# driver and outcome columns are named in `depend_on`, so missMecha uses
-# them to decide where the gaps go and never deletes from them. That is
-# what lets the missingness depend on the outcome while the outcome stays
+# let the missingness depend on the outcome while the outcome stays
 # complete, matching El Badisy, whose missingness follows a covariate
 # plus the event indicator and survival time.
 def _simulate(df, outcome, mechanism, mechanism_type, missing_rate, seed, drivers):
@@ -38,9 +34,7 @@ def _simulate(df, outcome, mechanism, mechanism_type, missing_rate, seed, driver
 
     # missMecha's missing_rate is per deleted column, and the protected
     # columns are never deleted, so the rate over the covariates lands
-    # below what was asked for unless it is scaled up here. That is the
-    # whole explanation of the earlier undershoot - 0.144 instead of 0.20
-    # was 0.20 applied to 70% of the columns, not a fault in the package.
+    # below what was asked for unless it is scaled up here.
     per_column = min(missing_rate * len(df.columns) / len(targets), 0.9)
 
     settings = {"mechanism": mechanism, "type": mechanism_type,
@@ -70,17 +64,6 @@ def _simulate(df, outcome, mechanism, mechanism_type, missing_rate, seed, driver
     scaled = (frame - frame.mean()) / frame.std().replace(0, 1)
 
     # Cancel missMecha's own seed derivation, which is not reproducible.
-    #
-    # Its generator builds the seed it actually uses as
-    #     col_seed = seed + hash(str(key)) % 10000
-    # and hash() of a string is randomised per process, so the same seed
-    # gives a different missingness pattern every time Python is started.
-    # Two identical runs of this pipeline produced 3599, 3511 and 3535
-    # deleted cells. Nothing downstream can be reproduced on top of that.
-    #
-    # The offset is computed in this process, so subtracting it first
-    # leaves col_seed equal to the seed that was asked for. Exact, because
-    # % binds tighter than + in that expression.
     key    = tuple(cols)
     offset = hash(str(key)) % 10000
 

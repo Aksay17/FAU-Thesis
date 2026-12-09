@@ -170,21 +170,7 @@ def _chained_impute(df, method, seed=SEED):
     gaps = df.isna().values
     cols = [j for j in range(raw.shape[1]) if gaps[:, j].any()]
 
-    # Put every column on the same scale before fitting, and put it back
-    # at the end.
-    #
-    # The algebra below does not need this: scaling a column scales its
-    # coefficient by the inverse and leaves every prediction unchanged.
-    # The arithmetic does. Clinical tables mix units that differ by orders
-    # of magnitude - platelets run to six figures while serum creatinine
-    # sits near 1 - which on heart_failure leaves X'X with a condition
-    # number around 6e13. The inverse that comes back is not an inverse:
-    # XtX_inv @ XtX misses the identity by about 34. Standardising first
-    # brings the condition number to about 4 and that error to 1e-5.
-    #
-    # It matters most for norm, the only method that uses XtX_inv as a
-    # covariance to draw coefficients from rather than just to solve for
-    # beta. A matrix that fails to invert is a meaningless covariance.
+    # Put every column on the same scale before fitting, and put it back at the end.
     centre = np.nanmean(raw, axis=0)
     spread = np.nanstd(raw, axis=0)
     spread[~np.isfinite(spread) | (spread == 0)] = 1.0   # constant or empty
