@@ -3,6 +3,7 @@ import pandas as pd
 from sklearn.experimental import enable_iterative_imputer   # noqa: F401
 from sklearn.impute import SimpleImputer, KNNImputer, IterativeImputer
 from sklearn.ensemble import RandomForestRegressor
+from scipy.linalg import qr
 from config import (KNN_K, MICE_ITER, RF_TREES, RIDGE, PMM_DONORS,
                     NELSON_AALEN, SEED)
 
@@ -80,8 +81,37 @@ def iterative_impute(df, seed=SEED):
 # Uses mice's ridge adjustment rather than a pseudoinverse: with correlated
 # predictors X'X can be near-singular, and adding a small amount to the
 # diagonal keeps the inverse stable without changing the fit meaningfully.
+# Which predictors carry something the others do not already have.
+#
+# std has binary flags that are positive in a handful of rows - rash in
+# 23 of 877, lymph in 12 - and once a fifth of the values are deleted,
+# some of them become exact combinations of the others among the rows
+# that remain. The design is then singular: X'X came back with a
+# condition number of 6e15 on the rash column.
+#
+# For norm.predict and norm.nob that only makes the coefficients
+# arbitrary, since the prediction is unaffected. For norm it is fatal:
+# it draws coefficients from the posterior covariance, which in a
+# singular direction is unbounded, and a single draw put an imputed
+# value 319 standard deviations from the column mean.
+#
+# A rank-revealing QR finds the dependent columns and they are dropped
+# from that column's model, which is what mice does before fitting.
+def _independent(X, tolerance=1e-7):
+    _, R, order = qr(X, mode="economic", pivoting=True)
+    strength    = np.abs(np.diag(R))
+    if strength.size == 0 or strength[0] == 0:
+        return np.arange(X.shape[1])
+    return np.sort(order[:int((strength > tolerance * strength[0]).sum())])
+
+
 def _fit_line(X, y):
-    XtX  = X.T @ X
+    # Fit on the independent predictors only. The dropped ones get a
+    # coefficient of zero and no variance, so they are never drawn in.
+    keep = _independent(X)
+    Xk   = X[:, keep]
+
+    XtX  = Xk.T @ Xk
     diag = np.diag(XtX).copy()
 
     # A column that is constant among the observed rows contributes nothing to
@@ -92,13 +122,20 @@ def _fit_line(X, y):
     XtX       = XtX + RIDGE * np.diag(diag)
 
     try:
-        XtX_inv = np.linalg.inv(XtX)
+        inv = np.linalg.inv(XtX)
     except np.linalg.LinAlgError:
-        XtX_inv = np.linalg.pinv(XtX)   # exactly collinear columns
+        inv = np.linalg.pinv(XtX)   # exactly collinear columns
 
-    beta    = XtX_inv @ X.T @ y
+    beta_k = inv @ Xk.T @ y
+
+    beta = np.zeros(X.shape[1])
+    beta[keep] = beta_k
+
+    XtX_inv = np.zeros((X.shape[1], X.shape[1]))
+    XtX_inv[np.ix_(keep, keep)] = inv
+
     resid   = y - X @ beta
-    dof     = max(len(y) - X.shape[1], 1)
+    dof     = max(len(y) - len(keep), 1)
     rss     = float(resid @ resid)
     return beta, rss / dof, XtX_inv, dof, rss
 

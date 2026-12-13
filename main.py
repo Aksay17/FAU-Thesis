@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 
 from config import (SELECTED_DATASETS, SELECTED_MECHANISMS, SELECTED_METHODS,
@@ -9,7 +10,8 @@ from preprocessing.coercion import preprocess
 from missingness.simulation import (simulate_all, choose_drivers,
                                     check as check_missingness)
 from imputation.methods import run_all_imputations, UNCERTAINTY
-from analysis.pooling import (analyse, choose_target, reference_value,
+from benchmarks.reconstruction import score_all
+from analysis.pooling import (analyse_columns, reference_values,
                               complete_data_dof)
 
 
@@ -26,7 +28,8 @@ def main():
 
     # Generate the synthetic dataset. It is already numeric and complete,
     # so it skips preprocessing. What it adds is a known truth: the true
-    # coefficients and the dependency structure, neither of which real data can provide.
+    # coefficients and the dependency structure, neither of which real
+    # data can provide.
     if USE_SYNTHETIC:
         print("\nGenerating synthetic data. . .")
         X_syn, outcome_syn, truth_syn = generate(seed=SEED)
@@ -34,7 +37,6 @@ def main():
         processed["synthetic"] = {"X": X_syn, "outcome": outcome_syn,
                                   "truth": truth_syn}
 
-    # Simulate missingness and impute
     print(f"\n Simulating missingness at {MISSING_RATE:.0%} and imputing. . .")
 
     for name, payload in processed.items():
@@ -42,31 +44,30 @@ def main():
         outcome = payload["outcome"]
         truth   = payload.get("truth")
 
-        # The drivers are picked first because the target must not be one
-        # of them: drivers are kept complete, so a target chosen from among
-        # them is never imputed and coverage on it measures almost nothing.
-        drivers = choose_drivers(df, seed=SEED)
-
-        # Coverage is a property of one coefficient, so the covariate and
-        # the value its interval has to contain are both fixed here, before
-        # any missingness is made. Fixing them first is what stops the
-        # target being chosen after seeing which method did well.
-        target            = choose_target(name, df, outcome, truth, drivers)
-        reference, source = reference_value(df, outcome, target, truth)
+        # Settled before the first hole, exactly as experiment.py does
+        # it. The drivers stay complete so the missingness has something
+        # to depend on, which means no method ever imputes them and
+        # every method would score the same there.
+        drivers           = choose_drivers(df, seed=SEED)
+        references, source = reference_values(df, outcome, truth)
+        measured          = [c for c in df.columns if c not in drivers]
         dof               = complete_data_dof(df, outcome)
-        print(f"\n  {name} | measuring coverage on '{target}', "
-              f"reference {reference:+.4f} ({source})")
-        print(f"    drivers kept complete: {list(drivers)}")
 
-        # The outcome goes to missMecha as one of the columns the deletion
-        # depends on. It is never deleted itself, so this is still MAR, and
-        # it is realistic: whether a measurement was taken often relates to
-        # how the patient did.
+        print(f"\n  {name} | {len(measured)} covariates measured, "
+              f"reference = {source}")
+        print(f"    drivers kept complete: {[str(c) for c in drivers]}")
+
+        # The outcome goes to missMecha as one of the columns the
+        # deletion depends on. It is never deleted itself, so this is
+        # still MAR, and it is realistic: whether a measurement was taken
+        # often relates to how the patient did.
         mechanisms = simulate_all(df, SELECTED_MECHANISMS, outcome,
                                   MISSING_RATE, SEED, drivers)
 
         for mechanism, df_missing in mechanisms.items():
+            mask = df_missing.isna()
             info = check_missingness(df, df_missing, outcome)
+
             print(f"\n  {name} | {mechanism}")
             print(f"    realised rate {info['realised_rate']} "
                   f"(asked for {MISSING_RATE})")
@@ -75,61 +76,68 @@ def main():
             # What the deletion actually followed, as a standardised
             # difference between the values deleted and the values kept.
             # Near zero means it ignored that thing. "own" is the MNAR
-            # signature: deletion followed the value that is now hidden.
+            # signature: deletion followed the value that is now hidden,
+            # and under MAR it should sit near zero.
             followed = {key.replace("depends_on_", ""): value
                         for key, value in info.items()
                         if key.startswith("depends_on_")}
             print("    deletion followed: "
                   + ", ".join(f"{k} {v:+.2f}" for k, v in followed.items()))
 
+            if abs(info["depends_on_own"]) > 0.5 and mechanism == "MAR":
+                print(f"    WARNING deletion followed the hidden value, "
+                      f"so this is not MAR")
             if info["empty_columns"]:
                 print(f"    WARNING columns emptied: {info['empty_columns']}")
 
             # The outcome also goes in as a predictor for the imputer,
-            # never as something to impute. Leaving it out biases every method toward zero.
+            # never as something to impute. Leaving it out biases every
+            # method toward zero.
             results = run_all_imputations(
                 df_missing, SELECTED_METHODS, N_IMPUTATIONS, SEED,
                 outcome if USE_OUTCOME_IN_IMPUTATION else None)
 
-            # Fit the Cox model to each filled copy and combine with
-            # Rubin's rules. This is where a method that reports no
-            # uncertainty is finally separated from one that does: the
-            # copies are near identical either way, the intervals are not.
+            # Both halves of the fork, on the same copies: how close the
+            # filled values are, and whether the interval held. These are
+            # the calls experiment.py makes, so a break in either shows
+            # up here rather than twenty minutes into a run.
             rows = []
-            for method, r in results.items():
+            for method, result in results.items():
                 row = {"method":      method,
                        "uncertainty": UNCERTAINTY[method],
-                       "copies":      0 if r["copies"] is None else len(r["copies"]),
-                       "identical":   r["identical"]}
+                       "identical":   result["identical"]}
 
-                if r["copies"] is None:
-                    row.update({"estimate": float("nan"), "bias": float("nan"),
-                                "width": float("nan"), "missing_info": float("nan"),
-                                "covered": ""})
+                if result["copies"] is None:
+                    row.update({"nrmse": np.nan, "bias": np.nan,
+                                "width": np.nan, "missing_info": np.nan,
+                                "held": np.nan})
                 else:
-                    pooled = analyse(r["copies"], outcome, target,
-                                     reference, dof)
-                    row.update({
-                        "estimate":     pooled["estimate"],
-                        "bias":         pooled.get("bias", float("nan")),
-                        "width":        pooled.get("width", float("nan")),
-                        "missing_info": pooled.get("fraction_missing", float("nan")),
-                        "covered":      pooled.get("covered", ""),
-                    })
-                    if pooled["failures"]:
-                        r["problems"].append(
-                            f"{len(pooled['failures'])} copies would not fit")
+                    row.update(score_all(df, result["copies"], mask))
 
-                row["problems"] = "; ".join(r["problems"])
+                    pooled = analyse_columns(result["copies"], outcome,
+                                             references, measured, dof)
+                    row.update({
+                        "bias":         pooled["bias"].abs().mean(),
+                        "width":        pooled["width"].mean(),
+                        "missing_info": pooled["fraction_missing"].mean(),
+                        "held":         pooled["covered"].mean(),
+                    })
+                    if pooled["failures"].sum():
+                        result["problems"].append(
+                            f"{int(pooled['failures'].sum())} copies would not fit")
+
+                row["problems"] = "; ".join(result["problems"])
                 rows.append(row)
 
-            table = pd.DataFrame(rows)
-            print(table.to_string(index=False, float_format=lambda v: f"{v: .4f}"))
+            print(pd.DataFrame(rows).to_string(
+                index=False, float_format=lambda v: f"{v: .4f}"))
 
-    # One replicate gives one interval per method, so "covered" here is a
-    # yes or no, not a rate. Coverage is the share of replicates covered,
-    # and that needs the replicate loop.
-    print("\nDone!!")
+    # "held" is the share of covariates whose interval contained the
+    # reference, in this one replicate. It is not coverage. Coverage is
+    # the share of replicates that held, which needs experiment.py - a
+    # single replicate cannot tell a method that holds 95% of the time
+    # from one that holds 65% of the time.
+    print("\nDone. 'held' is one replicate across covariates, not coverage.")
 
 
 if __name__ == "__main__":

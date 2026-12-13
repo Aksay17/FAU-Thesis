@@ -120,7 +120,15 @@ def _noise_block(n, p, rng):
 #   Duration: how long an individual survives (or how long until an event occurs).
 #   Event: whether the event was observed or whether the observation was censored.
 # It also returns beta, which records which variables influence survival and how strongly.
-def _survival_outcome(X, rng): #dataset, random number generator
+# `beta` is passed in when the same coefficients must apply to a freshly
+# drawn dataset. Coverage asks how often an interval contains the truth
+# over repeated samples, so the truth has to stay still while the data
+# moves. Left as None the coefficients are drawn here, which is what
+# happens the first time a design is created.
+def _survival_outcome(X, rng, beta=None): #dataset, random number generator
+    if beta is not None:
+        return _times_from_beta(X, rng, beta.reindex(X.columns).fillna(0.0))
+
     beta = pd.Series(0.0, index=X.columns) # creates a series with one value per column in X
 
     # pick effects from across the blocks, including at least one non-linear
@@ -139,6 +147,12 @@ def _survival_outcome(X, rng): #dataset, random number generator
         magnitude  = rng.uniform(0.2, 0.6)
         beta[col]  = magnitude * rng.choice([-1, 1]) #Randomly choose whether the effect is positive or negative.
 
+    return _times_from_beta(X, rng, beta)
+
+
+# Turn a set of coefficients into survival times. Split out so a fresh
+# dataset can be given coefficients that were drawn earlier.
+def _times_from_beta(X, rng, beta):
     # standardise before applying beta so the effects mean the same thing
     # across blocks, since the copula columns are on very different scales
     Z          = (X - X.mean()) / X.std().replace(0, 1)
@@ -165,7 +179,7 @@ def _survival_outcome(X, rng): #dataset, random number generator
 # Generate one synthetic dataset.
 # Returns the covariates, the outcome, the true coefficients and the
 # dependency map. The last two are what real data cannot give you.
-def generate(name="synthetic", seed=SEED, save=True):
+def generate(name="synthetic", seed=SEED, save=True, beta=None):
     spec = SYNTHETIC
     rng  = np.random.default_rng(seed)
     n    = spec["rows"]
@@ -176,7 +190,7 @@ def generate(name="synthetic", seed=SEED, save=True):
     noise, _         = _noise_block(n, spec["noise"], rng)
 
     X = pd.concat([linear, nonlinear, copula, noise], axis=1)
-    outcome, beta = _survival_outcome(X, rng)
+    outcome, beta = _survival_outcome(X, rng, beta)
 
     truth = {
         "beta":         beta,
