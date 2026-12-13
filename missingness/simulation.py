@@ -23,7 +23,8 @@ def choose_drivers(df, n_drivers=N_DRIVER_COLUMNS, seed=SEED):
 # let the missingness depend on the outcome while the outcome stays
 # complete, matching El Badisy, whose missingness follows a covariate
 # plus the event indicator and survival time.
-def _simulate(df, outcome, mechanism, mechanism_type, missing_rate, seed, drivers):
+def _simulate(df, outcome, mechanism, mechanism_type, missing_rate, seed, drivers): #MAR Mechanism - Type 1 (Logistic Missingness Based on Observed Features)
+    #outcome joins the table, duration & event
     frame = pd.concat([df, outcome], axis=1) if outcome is not None else df.copy()
     cols  = list(frame.columns)
 
@@ -45,22 +46,13 @@ def _simulate(df, outcome, mechanism, mechanism_type, missing_rate, seed, driver
     if mechanism != "mcar":
         settings["depend_on"] = [cols.index(c) for c in protected]
 
-    # Hand missMecha standardised columns, then apply the pattern of gaps
-    # it produces to the original numbers.
-    #
-    # missMecha scores each row by multiplying the driver columns with
-    # random weights, then solves for an intercept that hits the target
-    # rate, searching only between -1000 and +1000. A column like std's
-    # follow-up time runs to 1529, so the score spans thousands and no
-    # intercept in that window reaches the rate. The search then fails
-    # outright with "f(a) and f(b) must have different signs". Whether it
-    # happens depends on the random weights, so it is a coin flip: half
-    # the seeds crash on std and none on heart_failure.
-    #
-    # Scaling first keeps the score in single digits. It does not change
-    # the mechanism - the model is linear in the drivers, so the scaling
-    # is absorbed into the weights and the intercept - and no value is
-    # ever taken from the scaled frame. Only the gaps are.
+    # missMecha solves for an intercept between -1000 and +1000 to hit the
+    # target rate, so a column like std's follow-up time, which runs to 1529,
+    # pushes its score out of that window and the search fails with
+    # "f(a) and f(b) must have different signs". Standardising first keeps the
+    # score small; it does not change the mechanism, since the model is linear
+    # in the drivers and the scaling is absorbed into the weights. No value is
+    # read from the scaled frame, only the pattern of gaps.
     scaled = (frame - frame.mean()) / frame.std().replace(0, 1)
 
     # Cancel missMecha's own seed derivation, which is not reproducible.
@@ -123,20 +115,17 @@ def simulate_all(df, mechanisms, outcome=None,
             for name in mechanisms}
 
 
-# ------------------------------------------------------------
 # Checking what was produced
-# ------------------------------------------------------------
 
 # Standardised difference between the values that were deleted and the
 # values that were kept, averaged over the columns that lost anything.
-# `values_for` returns the series to compare for a given column: the
-# column itself for own-value dependence, a fixed outcome column for
-# outcome dependence.
-#
-# Averaged per column rather than per row: with most columns losing
-# values, almost every row has something missing and a row-level
-# comparison has nothing left to compare against.
-def _dependence(mask, columns, values_for, minimum=5):
+# checks whether there's a pattern in which values got deleted.
+#For example:
+#   Did we mostly delete higher ages and keep lower ages?
+#   Did we delete ages more often for patients with longer survival times?
+#   Or did we delete values randomly, regardless of age or survival time?
+# Basically, it checks whether the missing values and the values that remain are different in a way that suggests missingness depends on something.
+def _dependence(mask, columns, values_for, minimum=5): #currently only in main.py but could also be used in experiment.py
     differences = []
 
     for column in columns:

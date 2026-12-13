@@ -13,14 +13,17 @@ from scipy import stats
 from config import SYNTHETIC, CENSOR_RATE, DATA_DIR, DCOR_SAMPLE
 
 
-# Distance correlation. Like PCA or Classical MDS
+# Distance correlation.
 # general purpose, built to test both linear and non linear relationships
 # it's what confirms non-linear columns really are tied to their parent column. 
 def distance_correlation(x, y):
+    #Calculate pairwise distances
     a = np.abs(x[:, None] - x[None, :]) # How far every patient is from every other patient, on column x.
     b = np.abs(y[:, None] - y[None, :]) # How far every patient is from every other patient, on column y.
+    #double centering 
     A = a - a.mean(axis=0) - a.mean(axis=1)[:, None] + a.mean() #centering x
     B = b - b.mean(axis=0) - b.mean(axis=1)[:, None] + b.mean() #centering y
+    #denom
     denominator = np.sqrt((A * A).mean() * (B * B).mean()) #Each column's own spread, used to put the final answer on a 0-to-1 scale.
     #Checks whether the two distance patterns match, scales it, and returns the score
     return float(np.sqrt(max((A * B).mean(), 0) / denominator)) if denominator > 0 else 0.0
@@ -45,7 +48,7 @@ def truth_table(truth):
             })
     return pd.DataFrame(rows).set_index("column")
 
-#prints one [PASS]/[FAIL] line and hands the result back, 
+#prints one PASS/FAIL line and hands the result back, 
 # so each check can print itself and still be counted.
 def _report(name, passed, detail):
     print(f"  [{'PASS' if passed else 'FAIL'}] {name:34s} {detail}")
@@ -56,10 +59,12 @@ def _report(name, passed, detail):
 #Checks that the 40 linear columns actually 
 #came out with the correlation structure the generator was supposed to build.
 def check_linear(X, table):
+    #need a pair to check
     columns = list(table[table.block == "linear"].index)
     if len(columns) < 2:
         return True
 
+    #calculating correl matrix
     correlations = X[columns].corr().abs().values
     pairs = correlations[np.triu_indices(len(columns), k=1)]
 
@@ -78,7 +83,7 @@ def check_linear(X, table):
 
 
 # Non-linear block
-def check_nonlinear(X, table, seed=0, n_decoys=5): 
+def check_nonlinear(X, table, seed=0, n_decoys=5): #n_decoys=5 specifies how many unrelated columns to use as comparisons.
 #Keeps only the truth-table entries for the non-linear block. 
 #If the block is empty there's nothing to check, so pass.
     rows = table[table.block == "nonlinear"]
@@ -254,13 +259,13 @@ def check_noise(X, outcome, table, tolerance=0.15):
 # The survival outcome
 #The one test that checks the survival times were really built from the βs
 #rather than the columns being fine but the outcome unrelated to them.
-def check_outcome(X, outcome, table, penalizer=0.01):
+def check_outcome(X, outcome, table, penalizer=0.01): #	Regularisation strength for the Cox model, defaulting to 0.01
     print("\nSurvival outcome")
 
     try:
         from lifelines import CoxPHFitter
     except ImportError:
-        return _report("Cox recovers the coefficients", False, "dummy check requires lifelines")
+        return _report("Cox recovers the coefficients", False, "check lifelines")
 
     #the generator applied β to standardised columns
     #so a fit on raw columns would recover different numbers and every comparison below would fail. 
